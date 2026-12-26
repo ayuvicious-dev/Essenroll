@@ -837,9 +837,9 @@ tr.row-resign td:not(:last-child){opacity:.6;}
       <label>Nama<input type="text" id="fNama"></label>
       <label>Jabatan<input type="text" id="fJabatan"></label>
       <label>Tanggal Bergabung<input type="date" id="fTglBergabung"></label>
-      <label>Jumlah Jatah Sakit / Tahun<input type="number" id="fJatahSakit" value="12"></label>
+      <label>Jumlah Jatah Sakit / Tahun<input type="number" id="fJatahSakit" value="12" readonly></label>
       <label>Jumlah Sakit Terpakai (awal)<input type="number" id="fSakitTerpakai" value="0"></label>
-      <label>Jumlah Jatah Cuti / Tahun<input type="number" id="fJatahCuti" value="6"></label>
+      <label>Jumlah Jatah Cuti / Tahun<input type="number" id="fJatahCuti" value="6" readonly></label>
       <label>Jatah Cuti Terpakai (awal)<input type="number" id="fCutiTerpakai" value="0"></label>
       <label>Email<input type="email" id="fEmail" placeholder="nama@email.com"></label>
       <label>Visit In/Out<input type="number" id="fVisitInOut" value="0"></label>
@@ -965,6 +965,29 @@ const DEFAULT_CONFIG = {
   emailTelepon: "",
   emailPengirim: ""
 };
+
+/* Jatah sakit berlaku sama untuk SEMUA staff. */
+const JATAH_SAKIT = 12;
+const JATAH_CUTI = 6;
+/* Cuti dalam jatah ditanggung; kelebihannya + cuti UL = Cuti Diluar Tanggungan. */
+function bagiCuti(cutiTahunan, cutiUL, terpakaiSebelum, jatah) {
+  const ditanggung = Math.min(cutiTahunan, Math.max(0, jatah - terpakaiSebelum));
+  return { ditanggung, diluar: cutiTahunan - ditanggung + cutiUL };
+}
+/* Reset otomatis Sakit & Cuti Terpakai per tahun. Angka tahun lain disimpan di arsipJatah. */
+function tahunDari(tanggal) { return Number(String(tanggal || "").slice(0, 4)) || new Date().getFullYear(); }
+function pindahTahun(p, tahun) {
+  if (!p) return;
+  if (!p.tahunJatah) p.tahunJatah = 2026; // data lama dianggap milik 2026
+  if (p.tahunJatah === tahun) return;
+  p.arsipJatah = p.arsipJatah || {};
+  p.arsipJatah[p.tahunJatah] = { sakit: Number(p.sakitTerpakai) || 0, cuti: Number(p.cutiTerpakai) || 0 };
+  const a = p.arsipJatah[tahun] || { sakit: 0, cuti: 0 };
+  p.sakitTerpakai = a.sakit;
+  p.cutiTerpakai = a.cuti;
+  p.tahunJatah = tahun;
+}
+function terapkanJatahSakit() { (DB.personalia || []).forEach(p => { p.jatahSakit = JATAH_SAKIT; p.jatahCuti = JATAH_CUTI; pindahTahun(p, new Date().getFullYear()); }); }
 
 let DB = loadDB();
 window.DB = DB; // alias supaya bisa diakses dari firebase-init.js (module terpisah)
@@ -1116,6 +1139,7 @@ function getPersonaliaById(id) {
 let filterPersonalia = "semua";
 
 function renderPersonaliaTable() {
+  terapkanJatahSakit();
   const tbody = document.querySelector("#tblPersonalia tbody");
   tbody.innerHTML = "";
   const daftar = DB.personalia.filter(p => {
@@ -1287,9 +1311,9 @@ async function simpanPersonalia() {
     nama,
     jabatan: document.getElementById("fJabatan").value.trim(),
     tglBergabung: document.getElementById("fTglBergabung").value,
-    jatahSakit: Number(document.getElementById("fJatahSakit").value) || 0,
+    jatahSakit: JATAH_SAKIT,
     sakitTerpakai: Number(document.getElementById("fSakitTerpakai").value) || 0,
-    jatahCuti: Number(document.getElementById("fJatahCuti").value) || 0,
+    jatahCuti: JATAH_CUTI,
     cutiTerpakai: Number(document.getElementById("fCutiTerpakai").value) || 0,
     email: document.getElementById("fEmail").value.trim(),
     visitInOut: Number(document.getElementById("fVisitInOut").value) || 0,
@@ -1299,9 +1323,11 @@ async function simpanPersonalia() {
     tunjTransport: split.transport,
     tunjMakan: split.makan
   };
+  data.tahunJatah = new Date().getFullYear();
   if (id) {
     const idx = DB.personalia.findIndex(p => p.id === id);
     if (DB.personalia[idx] && DB.personalia[idx].resign) data.resign = DB.personalia[idx].resign;
+    data.arsipJatah = (DB.personalia[idx] || {}).arsipJatah || {};
     DB.personalia[idx] = data;
   } else {
     DB.personalia.push(data);
@@ -1495,6 +1521,7 @@ function simpanSuratSakit() {
   // otomatis tambah ke sakit terpakai personalia
   const p = getPersonaliaById(personaliaId);
   if (p) {
+    pindahTahun(p, tahunDari(tglMulai));
     p.sakitTerpakai = (Number(p.sakitTerpakai) || 0) + jumlahHari;
     renderPersonaliaTable();
   }
@@ -1510,6 +1537,7 @@ function hapusSuratSakit(id) {
   if (!confirm("Hapus surat sakit ini? Jumlah sakit terpakai pegawai akan dikurangi kembali.")) return;
   const p = getPersonaliaById(s.personaliaId);
   if (p) {
+    pindahTahun(p, tahunDari(s.tglMulai));
     p.sakitTerpakai = Math.max(0, (Number(p.sakitTerpakai) || 0) - s.jumlahHari);
   }
   DB.suratSakit = DB.suratSakit.filter(x => x.id !== id);
@@ -1827,6 +1855,7 @@ function hitungRekapDariHarian(hari) {
   let jumlahSakit = 0;
   let jumlahCutiTahunan = 0;
   let jumlahCutiSetengahHari = 0;
+  let jumlahCutiUL = 0;
   let jumlahHadir = 0;
   let jumlahLiburDibayar = 0; // cuti bersama + libur nasional (bukan Minggu) -> dihitung masuk karena digaji
 
@@ -1847,19 +1876,24 @@ function hitungRekapDariHarian(hari) {
     const isCutiTahunan = status.includes("cuti tahunan") || status.includes("cuti (") || (status.includes("cuti") && !isCutiBersama && !status.includes("setengah") && !status.includes("tidak dibayar"));
     const isCutiSetengah = status.includes("setengah hari");
     const isTidakHadir = status.includes("tidak hadir") || status.includes("mangkir") || status.includes("alpha");
+    const isUL = /tidak dibayar|\bul\b/.test(status) || /cuti tidak dibayar|\(ul\)/i.test(h.keterangan || "");
 
     if (isSakit) {
       jumlahSakit += 1;
       rincianSakit.push({ tanggal: h.tanggal, status: h.status, keterangan: h.keterangan });
     }
-    if (isCutiSetengah) {
+    if (isUL) {
+      const jml = isCutiSetengah ? 0.5 : 1;
+      jumlahCutiUL += jml;
+      rincianCuti.push({ tanggal: h.tanggal, status: h.status, keterangan: h.keterangan, jumlah: jml });
+    } else if (isCutiSetengah) {
       jumlahCutiSetengahHari += 0.5;
       rincianCuti.push({ tanggal: h.tanggal, status: h.status, keterangan: h.keterangan, jumlah: 0.5 });
     } else if (isCutiTahunan) {
       jumlahCutiTahunan += 1;
       rincianCuti.push({ tanggal: h.tanggal, status: h.status, keterangan: h.keterangan, jumlah: 1 });
     }
-    if (isTidakHadir) {
+    if (isTidakHadir && !isUL) {
       hariMangkir += 1;
       rincianMangkir.push({ tanggal: h.tanggal, status: h.status, keterangan: h.keterangan });
     }
@@ -1906,7 +1940,7 @@ function hitungRekapDariHarian(hari) {
       // kerja, atau mangkir) wajar tidak punya isi Daily Report — kolom ini
       // kosong karena memang tidak ada aktivitas kerja, BUKAN karena
       // pegawai lalai. Jadi jangan dihitung sebagai "tidak on-time"/off-time.
-      const isKetidakhadiran = isSakit || isCutiTahunan || isCutiBersama || isBukanHariKerja || isTidakHadir;
+      const isKetidakhadiran = isSakit || isCutiTahunan || isCutiBersama || isBukanHariKerja || isTidakHadir || isUL;
       if (!isKetidakhadiran) {
         const drVal = h.dailyReport || "";
         const isDailyReportOnTime = /on[\s-]?time/i.test(drVal);
@@ -1930,6 +1964,7 @@ function hitungRekapDariHarian(hari) {
     jumlahTidakDailyReport,
     jumlahSakit,
     jumlahCutiTahunan: jumlahCutiTahunan + jumlahCutiSetengahHari,
+    jumlahCutiUL,
     detailHarian: hari,
     rincian: {
       telat: rincianTelat,
@@ -1962,6 +1997,7 @@ function parseSheetRingkasan(rows, namaPegawai) {
   const iSakit = idxOf("Sakit");
   const iCutiTahunan = idxOf("Cuti Tahunan");
   const iCutiSetengah = idxOf("Cuti Setengah Hari");
+  const iCutiUL = header.findIndex(c => /tidak dibayar|\(ul\)/i.test(String(c || "")));
   const iTidakHadir = idxOf("Tidak hadir");
   const iHariKehadiran = idxOf("Hari kehadiran");
 
@@ -1984,6 +2020,7 @@ function parseSheetRingkasan(rows, namaPegawai) {
       jumlahTidakDailyReport: 0,
       jumlahSakit: Number(row[iSakit]) || 0,
       jumlahCutiTahunan: (Number(row[iCutiTahunan]) || 0) + (Number(row[iCutiSetengah]) || 0),
+      jumlahCutiUL: Number(row[iCutiUL]) || 0,
       detailHarian: null
     };
   }
@@ -1993,6 +2030,34 @@ function parseSheetRingkasan(rows, namaPegawai) {
 /* ---------------------------------------------------------
    SLIP GAJI - kalkulasi & render
 --------------------------------------------------------- */
+/* Hari sakit periode ini: "surat" = sudah masuk Sakit Terpakai lewat surat sakit,
+   "tambahan" = sakit tanpa surat dari absensi yang belum dihitung. */
+function hitungSakitPeriode(personaliaId, detailHarian, jumlahSakit, mulai, akhir) {
+  const tgl = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ""));
+    const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : (v ? parseDateFlexible(v) : null);
+    return d ? new Date(d.getFullYear(), d.getMonth(), d.getDate()) : null;
+  };
+  const rentang = (DB.suratSakit || []).filter(x => x.personaliaId === personaliaId)
+    .map(x => [tgl(x.tglMulai), tgl(x.tglSelesai)]).filter(([a, b]) => a && b);
+  const tercakup = (d) => rentang.some(([a, b]) => d >= a && d <= b);
+  const awal = tgl(mulai), ujung = tgl(akhir);
+  let surat = 0;
+  if (awal && ujung) {
+    for (let t = new Date(awal); t <= ujung; t.setDate(t.getDate() + 1)) if (tercakup(t)) surat += 1;
+  }
+  let tambahan = 0;
+  if (Array.isArray(detailHarian) && detailHarian.length) {
+    tambahan = detailHarian.filter(h => {
+      const d = tgl(h.tanggal);
+      return String(h.status || "").toLowerCase().includes("sakit") && d && !tercakup(d);
+    }).length;
+  } else if (awal && ujung) {
+    tambahan = Math.max(0, (Number(jumlahSakit) || 0) - surat);
+  }
+  return { surat, tambahan };
+}
+
 let currentSlipCalc = null;
 
 function htmlPreviewKehadiran(hasil) {
@@ -2358,14 +2423,35 @@ function lanjutkanHitungSlip(personaliaId, p) {
   // (gaji pokok ÷ hari kerja per bulan) × jumlah hari sakit yang tidak ditanggung
   // PADA PERIODE INI SAJA (bukan mengulang potongan hari sakit periode sebelumnya
   // yang sudah pernah dipotong).
-  const jatahSakit = Number(p.jatahSakit) || 0;
-  const sakitTerpakaiSaatIni = Number(p.sakitTerpakai) || 0;
-  const jumlahSakitPeriodeIni = r.jumlahSakit || 0;
+  pindahTahun(p, tahunDari(document.getElementById("inpCutOff").value));
+  p.jatahSakit = JATAH_SAKIT;
+  const jatahSakit = JATAH_SAKIT;
+  const cutOffIni = document.getElementById("inpCutOff").value;
+  const hs = hitungSakitPeriode(personaliaId, r.detailHarian, r.jumlahSakit,
+    document.getElementById("inpCutOffMulai").value, cutOffIni);
+  // Kalau slip periode ini sudah pernah disimpan, jangan dihitung dua kali.
+  const sudahDihitung = (DB.riwayatSlip || []).some(x => x.personaliaId === personaliaId && x.cutOff === cutOffIni);
+  const sakitTambahan = (tanpaAbsensi || sudahDihitung) ? 0 : hs.tambahan;
+  const sakitTerpakaiSaatIni = (Number(p.sakitTerpakai) || 0) + sakitTambahan;
+  const jumlahSakitPeriodeIni = tanpaAbsensi ? 0 : hs.surat + hs.tambahan;
   const sakitTerpakaiSebelumPeriodeIni = Math.max(0, sakitTerpakaiSaatIni - jumlahSakitPeriodeIni);
   const sakitTakDitanggungSebelum = Math.max(0, sakitTerpakaiSebelumPeriodeIni - jatahSakit);
   const sakitTakDitanggungSetelah = Math.max(0, sakitTerpakaiSaatIni - jatahSakit);
   let jumlahSakitTakDitanggungPeriodeIni = Math.max(0, sakitTakDitanggungSetelah - sakitTakDitanggungSebelum);
   let potSakitDiluarTanggungan = round2(perHari * jumlahSakitTakDitanggungPeriodeIni);
+
+  // Cuti Diluar Tanggungan: gaji pokok ÷ total hari kerja periode × jumlah hari.
+  p.jatahCuti = JATAH_CUTI;
+  const jatahCutiHitung = diffMasaKerja(p.tglBergabung, cutOffIni || new Date()).totalBulan < 12 ? 0 : JATAH_CUTI;
+  const slipLama = (DB.riwayatSlip || []).find(x => x.personaliaId === personaliaId && x.cutOff === cutOffIni);
+  const cutiSebelum = Math.max(0, (Number(p.cutiTerpakai) || 0) -
+    (slipLama ? (slipLama.cutiDitanggung ?? (r.jumlahCutiTahunan || 0)) : 0));
+  const cuti = tanpaAbsensi ? { ditanggung: 0, diluar: 0 }
+    : bagiCuti(r.jumlahCutiTahunan || 0, r.jumlahCutiUL || 0, cutiSebelum, jatahCutiHitung);
+  const jumlahCutiDiluar = cuti.diluar;
+  const pembagiCuti = totalHariKerjaPeriode || cfg.hariKerjaPerBulan;
+  // Pada gaji prorata, hari cuti ini sudah tidak dibayar, jadi tidak dipotong lagi.
+  const potCutiDiluarTanggungan = prorataAktif ? 0 : round2(p.gajiPokok / pembagiCuti * jumlahCutiDiluar);
 
   // Mode "tanpa absensi": hanya Gaji Pokok + Tunjangan (+ komponen manual seperti
   // THR/Lembur/Kasbon di panel berikutnya) — semua potongan berbasis kehadiran
@@ -2380,6 +2466,8 @@ function lanjutkanHitungSlip(personaliaId, p) {
   currentSlipCalc = {
     personaliaId,
     tanpaAbsensi,
+    sakitTambahan,
+    cutiSebelum, cutiDitanggung: cuti.ditanggung, jumlahCutiDiluar, potCutiDiluarTanggungan,
     potTelat, potLupaAbsen, potMangkir, potDailyReport, potLeaveEarly, potSakitDiluarTanggungan,
     jamTelatTotal: r.jamTelatTotal, jamLupaAbsenTotal: r.jamLupaAbsenTotal,
     hariLupaAbsen: r.hariLupaAbsen || 0,
@@ -2415,6 +2503,7 @@ function lanjutkanHitungSlip(personaliaId, p) {
       <div class="calc-item calc-item-clickable" data-kategori="pulangAwal">Pulang Awal (${r.jamPulangAwalTotal} jam)<b>${formatRupiah(potLeaveEarly)}</b></div>
       <div class="calc-item calc-item-clickable" data-kategori="sakit">Sakit periode ini<b>${r.jumlahSakit || 0} hari</b></div>
       <div class="calc-item calc-item-clickable" data-kategori="cuti">Cuti periode ini<b>${r.jumlahCutiTahunan || 0} hari</b></div>
+      <div class="calc-item">Cuti Diluar Tanggungan (${jumlahCutiDiluar} hari, jatah ${jatahCutiHitung} hari)<b>${formatRupiah(potCutiDiluarTanggungan)}</b></div>
       <div class="calc-item">Sakit Diluar Tanggungan (${jumlahSakitTakDitanggungPeriodeIni} hari, jatah ${jatahSakit} hari)<b>${formatRupiah(potSakitDiluarTanggungan)}</b></div>
     `;
   }
@@ -2510,12 +2599,13 @@ function generateSlip() {
   const bulanLabel = document.getElementById("inpSlipBulan").value.trim() || "-";
   const cutOff = document.getElementById("inpCutOff").value;
 
-  const sakitTerpakaiBaru = (Number(p.sakitTerpakai) || 0); // sudah termasuk surat sakit + akan ditambah dari import periode ini jika mau digabung manual
+  pindahTahun(p, tahunDari(cutOff));
+  const sakitTerpakaiBaru = (Number(p.sakitTerpakai) || 0) + (currentSlipCalc.sakitTambahan || 0);
   const sisaSakit = Math.max(0, p.jatahSakit - sakitTerpakaiBaru);
 
   const masaKerja = diffMasaKerja(p.tglBergabung, cutOff || new Date());
   const jatahCutiEfektif = masaKerja.totalBulan < 12 ? 0 : p.jatahCuti;
-  const cutiTerpakaiBaru = (Number(p.cutiTerpakai) || 0) + (currentSlipCalc.jumlahCutiPeriode || 0);
+  const cutiTerpakaiBaru = currentSlipCalc.cutiSebelum + currentSlipCalc.cutiDitanggung;
   const sisaCuti = Math.max(0, jatahCutiEfektif - cutiTerpakaiBaru);
 
   const thr = Number(document.getElementById("adjTHR").value) || 0;
@@ -2526,7 +2616,7 @@ function generateSlip() {
   const konversiCuti = Number(document.getElementById("adjKonversiCuti").value) || 0;
 
   const totalPenerimaan = round2(currentSlipCalc.gajiPokokDibayar + thr + tunjLiburan + lembur + currentSlipCalc.transportDibayar + currentSlipCalc.makanDibayar + bpjs + konversiCuti);
-  const totalPemotongan = round2(kasbon + currentSlipCalc.potTelat + currentSlipCalc.potLupaAbsen + currentSlipCalc.potMangkir + currentSlipCalc.potDailyReport + currentSlipCalc.potLeaveEarly + (currentSlipCalc.potSakitDiluarTanggungan || 0));
+  const totalPemotongan = round2(kasbon + currentSlipCalc.potTelat + currentSlipCalc.potLupaAbsen + currentSlipCalc.potMangkir + currentSlipCalc.potDailyReport + currentSlipCalc.potLeaveEarly + (currentSlipCalc.potSakitDiluarTanggungan || 0) + (currentSlipCalc.potCutiDiluarTanggungan || 0));
   const thp = round2(totalPenerimaan - totalPemotongan);
 
   const slipData = {
@@ -2551,6 +2641,8 @@ function generateSlip() {
     hariSakitPeriode: currentSlipCalc.jumlahSakitPeriode || 0,
     jatahSakit: p.jatahSakit,
     sakitTerpakai: sakitTerpakaiBaru,
+    sakitTambahan: currentSlipCalc.sakitTambahan || 0,
+    cutiDitanggung: currentSlipCalc.cutiDitanggung || 0,
     sisaSakit,
     visitInOut: p.visitInOut,
     jatahCuti: jatahCutiEfektif,
@@ -2565,6 +2657,7 @@ function generateSlip() {
       mangkir: currentSlipCalc.potMangkir, dailyReport: currentSlipCalc.potDailyReport,
       leaveEarly: currentSlipCalc.potLeaveEarly,
       sakitDiluarTanggungan: currentSlipCalc.potSakitDiluarTanggungan || 0,
+      cutiDiluarTanggungan: currentSlipCalc.potCutiDiluarTanggungan || 0,
       total: totalPemotongan
     },
     thp,
@@ -2575,7 +2668,9 @@ function generateSlip() {
       hariMangkir: currentSlipCalc.hariMangkir || 0,
       jumlahTidakDailyReport: currentSlipCalc.jumlahTidakDailyReport || 0,
       jamPulangAwalTotal: currentSlipCalc.jamPulangAwalTotal || 0,
-      jumlahSakitTakDitanggungPeriodeIni: currentSlipCalc.jumlahSakitTakDitanggungPeriodeIni || 0
+      jumlahSakitTakDitanggungPeriodeIni: currentSlipCalc.jumlahSakitTakDitanggungPeriodeIni || 0,
+      jumlahCutiDiluar: currentSlipCalc.jumlahCutiDiluar || 0
+
     },
     rincianAbsensi: currentSlipCalc.rincian || null, // snapshot detail harian periode ini (untuk lampiran laporan)
     absensiImport: currentSlipCalc.detailHarian || null, // snapshot tabel mentah hasil import excel (untuk lampiran laporan)
@@ -2678,6 +2773,7 @@ function buildSlipSheetHtml(s) {
         <div class="slip-money-row"><span>Mangkir (${s.ringkasanAbsensi?.hariMangkir ?? 0}/${penyebutHariKerjaSlip(s)})</span><span>:</span><span>${s.pemotongan.mangkir ? formatRupiah(s.pemotongan.mangkir) : "-"}</span></div>
         <div class="slip-money-row"><span>Daily Report (${s.ringkasanAbsensi?.jumlahTidakDailyReport ?? 0}/${penyebutHariKerjaSlip(s)})</span><span>:</span><span>${s.pemotongan.dailyReport ? formatRupiah(s.pemotongan.dailyReport) : "-"}</span></div>
         <div class="slip-money-row"><span>Leave Early (${s.ringkasanAbsensi?.jamPulangAwalTotal ?? 0}/${penyebutHariKerjaSlip(s)})</span><span>:</span><span>${s.pemotongan.leaveEarly ? formatRupiah(s.pemotongan.leaveEarly) : "-"}</span></div>
+        <div class="slip-money-row"><span>Cuti Diluar Tanggungan (${s.ringkasanAbsensi?.jumlahCutiDiluar ?? 0} hari)</span><span>:</span><span>${s.pemotongan.cutiDiluarTanggungan ? formatRupiah(s.pemotongan.cutiDiluarTanggungan) : "-"}</span></div>
         <div class="slip-money-row"><span>Sakit Diluar Tanggungan (${s.ringkasanAbsensi?.jumlahSakitTakDitanggungPeriodeIni ?? 0}/${penyebutHariKerjaSlip(s)})</span><span>:</span><span>${s.pemotongan.sakitDiluarTanggungan ? formatRupiah(s.pemotongan.sakitDiluarTanggungan) : "-"}</span></div>
         <div class="slip-money-row slip-total"><span>TOTAL PEMOTONGAN</span><span>:</span><span>${formatRupiah(s.pemotongan.total)}</span></div>
       </div>
@@ -2757,7 +2853,8 @@ function simpanSlipKeRiwayat() {
   // update baseline personalia untuk periode berikutnya
   const p = getPersonaliaById(slipData.personaliaId);
   if (p) {
-    p.sakitTerpakai = slipData.sakitTerpakai;
+    pindahTahun(p, tahunDari(slipData.cutOff));
+    p.sakitTerpakai = (Number(p.sakitTerpakai) || 0) + (slipData.sakitTambahan || 0);
     p.cutiTerpakai = slipData.cutiTerpakai;
   }
 
@@ -2936,6 +3033,17 @@ function hapusSlipRiwayat(id) {
   if (!confirm(`Hapus slip "${s.nama}" periode ${s.periodeLabel} dari riwayat? Tindakan ini tidak bisa dibatalkan.`)) return;
 
   DB.riwayatSlip = DB.riwayatSlip.filter(x => x.id !== id);
+  // Kembalikan hari sakit tanpa surat yang ditambahkan oleh slip ini.
+  const pg = getPersonaliaById(s.personaliaId);
+  pindahTahun(pg, tahunDari(s.cutOff));
+  if (pg && s.cutiDitanggung) {
+    pg.cutiTerpakai = Math.max(0, (Number(pg.cutiTerpakai) || 0) - s.cutiDitanggung);
+    renderPersonaliaTable();
+  }
+  if (pg && s.sakitTambahan) {
+    pg.sakitTerpakai = Math.max(0, (Number(pg.sakitTerpakai) || 0) - s.sakitTambahan);
+    renderPersonaliaTable();
+  }
   // Catat sebagai tombstone: memastikan slip ini tidak muncul lagi (baik di
   // Riwayat maupun di Dashboard) meski ada perangkat/tab lain yang sync
   // belakangan dengan data lama.

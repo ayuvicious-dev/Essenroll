@@ -2060,10 +2060,10 @@ function hitungSakitPeriode(personaliaId, detailHarian, jumlahSakit, mulai, akhi
   }
   let tambahan = 0;
   if (Array.isArray(detailHarian) && detailHarian.length) {
-    tambahan = detailHarian.filter(h => {
-      const d = tgl(h.tanggal);
-      return String(h.status || "").toLowerCase().includes("sakit") && d && !tercakup(d);
-    }).length;
+    const baris = detailHarian.map(h => ({ st: String(h.status || "").toLowerCase(), d: tgl(h.tanggal) }))
+      .filter(x => x.d && x.d.getDay() !== 0 && x.st.includes("sakit") && !x.st.includes("hhk") && !x.st.includes("hadir di hari kerja"));
+    surat = baris.filter(x => tercakup(x.d)).length;
+    tambahan = baris.length - surat;
   } else if (awal && ujung) {
     tambahan = Math.max(0, (Number(jumlahSakit) || 0) - surat);
   }
@@ -2529,6 +2529,7 @@ function lanjutkanHitungSlip(personaliaId, p) {
       <div class="calc-item calc-item-clickable" data-kategori="sakit">Sakit periode ini<b>${r.jumlahSakit || 0} hari</b></div>
       <div class="calc-item calc-item-clickable" data-kategori="cuti">Cuti periode ini<b>${r.jumlahCutiTahunan || 0} hari</b></div>
       <div class="calc-item">Cuti Diluar Tanggungan (${jumlahCutiDiluar} hari, jatah ${jatahCutiHitung} hari)<b>${formatRupiah(potCutiDiluarTanggungan)}</b></div>
+      <div class="calc-item">Hitungan sakit: sebelum periode + periode ini<b>${sakitTerpakaiSebelumPeriodeIni} + ${jumlahSakitPeriodeIni} = ${sakitTerpakaiSaatIni}</b></div>
       <div class="calc-item">Sakit Diluar Tanggungan (${jumlahSakitTakDitanggungPeriodeIni} hari, jatah ${jatahSakit} hari)<b>${formatRupiah(potSakitDiluarTanggungan)}</b></div>
     `;
   }
